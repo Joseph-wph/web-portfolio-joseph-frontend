@@ -67,7 +67,11 @@ export default function Motion() {
   useEffect(() => {
     const root = document.documentElement;
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const fine = matchMedia("(hover:hover) and (pointer:fine)").matches;
+    // Perangkat lemah (RAM/CPU kecil) otomatis memakai mode ringan: tanpa kursor/cahaya/parallax/tilt.
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const lite = (navigator.hardwareConcurrency || 8) <= 4 || (nav.deviceMemory || 8) <= 4;
+    if (lite) document.documentElement.classList.add("mo-lite");
+    const fine = !lite && matchMedia("(hover:hover) and (pointer:fine)").matches;
 
     // tirai pembuka hanya sekali per sesi browser
     if (pathname === "/") {
@@ -162,6 +166,35 @@ export default function Motion() {
     let gx = mx, gy = my, rx = mx, ry = my, px = 0, py = 0, mqx = 0, vel = 0, lastY = scrollY;
     let tiltEl: HTMLElement | null = null, magEl: HTMLElement | null = null;
     const hero = document.querySelector<HTMLElement>(".hero");
+    // Parallax ditulis langsung ke beberapa elemen (bukan lewat CSS variable) supaya browser tidak menghitung ulang style seluruh hero tiap frame.
+    const layers: { el: HTMLElement; fx: number; fy: number }[] = [];
+    if (fine) {
+      const add = (sel: string, fx: number, fy: number) =>
+        document.querySelectorAll<HTMLElement>(sel).forEach((el) => layers.push({ el, fx, fy }));
+      add(".stage .big.f", 16, 10);
+      add(".stage .big.d", 26, 14);
+      add(".stage .portrait", -12, -8);
+      add(".stage .junior", 42, 26);
+      add(".stage .s1", -32, -20);
+      add(".stage .s2", 36, 22);
+    }
+    // jeda animasi tak-berujung & loop saat bagian itu tidak terlihat
+    let heroOn = true, mqOn = true;
+    const vis = new IntersectionObserver((es) =>
+      es.forEach((e) => {
+        if (e.target === hero) { heroOn = e.isIntersecting; root.classList.toggle("hero-off", !e.isIntersecting); }
+        else mqOn = e.isIntersecting;
+      }));
+    if (hero) vis.observe(hero);
+    if (mq) vis.observe(mq);
+    undo.push(() => vis.disconnect());
+    // tinggi halaman di-cache (membaca scrollHeight tiap frame memaksa layout ulang)
+    let maxScroll = 0, wasScrolled = false, lastP = -1;
+    const calcMax = () => { maxScroll = root.scrollHeight - innerHeight; };
+    calcMax();
+    const ro = new ResizeObserver(calcMax);
+    ro.observe(document.body);
+    undo.push(() => ro.disconnect());
 
     const resetTilt = (el: HTMLElement | null) => {
       if (!el) return;
@@ -217,26 +250,29 @@ export default function Motion() {
       const sy = scrollY;
       vel += (sy - lastY - vel) * 0.12;
       lastY = sy;
-      const max = root.scrollHeight - innerHeight;
-      bar.current?.style.setProperty("--p", String(max > 0 ? sy / max : 0));
-      root.toggleAttribute("data-scrolled", sy > 40);
+      const prog = maxScroll > 0 ? Math.round((sy / maxScroll) * 1000) / 1000 : 0;
+      if (prog !== lastP) { lastP = prog; bar.current?.style.setProperty("--p", String(prog)); }
+      const scrolled = sy > 40;
+      if (scrolled !== wasScrolled) { wasScrolled = scrolled; root.toggleAttribute("data-scrolled", scrolled); }
 
       if (fine) {
         gx += (mx - gx) * 0.07; gy += (my - gy) * 0.07;
         rx += (mx - rx) * 0.22; ry += (my - ry) * 0.22;
-        if (glow.current) glow.current.style.translate = `${gx}px ${gy}px`;
-        if (ring.current) ring.current.style.translate = `${rx}px ${ry}px`;
-        if (hero && sy < innerHeight * 1.1) {
-          px += ((mx / innerWidth - 0.5) * 2 - px) * 0.06;
-          py += ((my / innerHeight - 0.5) * 2 - py) * 0.06;
-          hero.style.setProperty("--mx", px.toFixed(3));
-          hero.style.setProperty("--my", py.toFixed(3));
+        if (glow.current) glow.current.style.translate = `${gx.toFixed(1)}px ${gy.toFixed(1)}px`;
+        if (ring.current) ring.current.style.translate = `${rx.toFixed(1)}px ${ry.toFixed(1)}px`;
+        if (heroOn && layers.length) {
+          const tx = (mx / innerWidth - 0.5) * 2, ty = (my / innerHeight - 0.5) * 2;
+          const nx = px + (tx - px) * 0.06, ny = py + (ty - py) * 0.06;
+          if (Math.abs(nx - px) > 0.0005 || Math.abs(ny - py) > 0.0005) {
+            px = nx; py = ny;
+            layers.forEach((l) => (l.el.style.translate = `${(px * l.fx).toFixed(1)}px ${(py * l.fy).toFixed(1)}px`));
+          }
         }
       }
-      if (track && groupW) {
+      if (track && groupW && mqOn) {
         mqx -= 0.7 + Math.min(14, Math.abs(vel)) * 0.45;
         if (mqx <= -groupW) mqx += groupW;
-        track.style.translate = `${mqx}px 0`;
+        track.style.translate = `${mqx.toFixed(1)}px 0`;
       }
       raf = requestAnimationFrame(tick);
     };
